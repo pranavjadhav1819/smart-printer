@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: smart-printer
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: PAYMENT_MODE
+        value: mock
+      - key: NODE_VERSION
+        value: 20
+      # Optional but recommended for permanent data: add DATABASE_URL in the Render dashboard.
