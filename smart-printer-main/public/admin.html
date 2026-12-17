@@ -34,12 +34,10 @@ th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white
 <div class="reg" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
 <main>
   <h1>Shop dashboard</h1>
-  <form class="card" id="login" style="max-width:320px">
-    <label for="pin">Owner PIN</label><input id="pin" type="password" autocomplete="current-password">
-    <button>Open dashboard</button><p class="bad" id="loginErr" hidden>Wrong PIN</p>
-  </form>
+  <p class="muted" id="loading">Loading…</p>
 
   <div id="app" hidden>
+    <p class="muted"><span id="who"></span> <button id="logout" style="margin:0 0 0 8px;padding:4px 10px">Log out</button></p>
     <div class="grid">
       <div class="card"><h2>Printer</h2><p id="online"></p><p class="muted" id="printers"></p></div>
       <div class="card"><h2>Earned today</h2><p class="big" id="earned">₹0.00</p><p class="muted">Counts jobs that finished printing.</p></div>
@@ -47,7 +45,9 @@ th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white
         <label for="bw">Black and white (₹)</label><input id="bw" type="number" min="0" step="0.5">
         <label for="color">Colour (₹)</label><input id="color" type="number" min="0" step="0.5">
         <button id="saveRates">Save rates</button> <span class="muted" id="saved"></span></div>
-      <div class="card"><h2>Customer QR code</h2><img id="qr" alt="QR code that opens the upload page" width="180" height="180"><p class="muted">Print this and stick it on the counter.</p></div>
+      <div class="card"><h2>Customer QR code</h2><img id="qr" alt="QR code that opens the upload page" width="180" height="180"><p class="muted">Print this and stick it on the counter.</p><p class="muted" style="word-break:break-all">Link: <a id="custUrl" href="#"></a></p></div>
+      <div class="card"><h2>Shop PC agent</h2><p class="muted">Put this token in the agent's <code>.env</code> as <code>AGENT_TOKEN</code>. Keep it secret.</p>
+        <input id="token" readonly><button id="copyToken">Copy token</button> <button id="newToken">Make new token</button> <span class="muted" id="tokenMsg"></span></div>
     </div>
     <div class="card" style="margin-top:14px"><h2>Recent jobs</h2>
       <div class="scroll"><table><thead><tr><th>Time</th><th>Order</th><th>Pages</th><th>Type</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody id="jobs"></tbody></table></div>
@@ -58,17 +58,22 @@ th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white
 <script>
 const API = (window.API_BASE || '').replace(/\/$/, '');
 const $ = (id) => document.getElementById(id);
-let pin = sessionStorage.getItem('pin') || '';
-const h = () => ({ 'x-owner-pin': pin, 'Content-Type': 'application/json' });
+const token = localStorage.getItem('sp_token') || '';
+if (!token) location.replace('/login.html');
+const h = () => ({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' });
 const rupees = (paise) => '₹' + (paise / 100).toFixed(2);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const NEEDS_ACTION = ['print_failed', 'paid_needs_refund'];
 
 async function refresh() {
   const r = await fetch(API + '/api/admin/summary', { headers: h() });
-  if (r.status === 401) { sessionStorage.removeItem('pin'); $('app').hidden = true; $('login').hidden = false; return false; }
+  if (r.status === 401 || r.status === 403) { localStorage.removeItem('sp_token'); location.replace('/login.html'); return false; }
   const s = await r.json();
-  $('login').hidden = true; $('app').hidden = false;
+  $('loading').hidden = true; $('app').hidden = false;
+  $('who').textContent = s.name + ' · ' + s.email;
+  if (document.activeElement !== $('token')) $('token').value = s.agentToken;
+  $('custUrl').textContent = $('custUrl').href = s.customerUrl;
+  if (!$('qr').src.endsWith('/api/qr/' + s.shopId)) $('qr').src = API + '/api/qr/' + s.shopId;
   $('online').innerHTML = `<span class="dot ${s.online ? 'on' : ''}"></span>${s.online ? 'Agent connected' : 'Agent offline. Start the agent on the shop PC.'}`;
   $('printers').textContent = s.printers.length ? s.printers.join(', ') : 'No printers reported yet';
   $('earned').textContent = rupees(s.earnedToday);
@@ -78,7 +83,13 @@ async function refresh() {
     `<td>${o.status === 'print_failed' ? `<button data-id="${esc(o.id)}">Reprint</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No jobs yet.</td></tr>';
   return true;
 }
-$('login').onsubmit = async (e) => { e.preventDefault(); pin = $('pin').value; sessionStorage.setItem('pin', pin); $('loginErr').hidden = await refresh(); };
+$('logout').onclick = async () => { await fetch(API + '/api/auth/logout', { method: 'POST', headers: h() }).catch(() => {}); localStorage.removeItem('sp_token'); location.assign('/login.html'); };
+$('copyToken').onclick = async () => { try { await navigator.clipboard.writeText($('token').value); $('tokenMsg').textContent = 'Copied'; } catch (e) { $('token').select(); $('tokenMsg').textContent = 'Press Ctrl+C to copy'; } };
+$('newToken').onclick = async () => {
+  if (!confirm('The old token stops working at once. Update the agent after this. Continue?')) return;
+  const r = await fetch(API + '/api/admin/agent-token', { method: 'POST', headers: h() });
+  if (r.ok) { $('token').value = (await r.json()).agentToken; $('tokenMsg').textContent = 'New token created'; }
+};
 $('saveRates').onclick = async () => {
   const r = await fetch(API + '/api/admin/rates', { method: 'POST', headers: h(), body: JSON.stringify({ bw: $('bw').value, color: $('color').value }) });
   $('saved').textContent = r.ok ? 'Saved' : 'Enter valid numbers';
@@ -87,9 +98,8 @@ $('jobs').onclick = async (e) => {
   const id = e.target.dataset && e.target.dataset.id; if (!id) return;
   await fetch(API + '/api/admin/reprint/' + id, { method: 'POST', headers: h() }); refresh();
 };
-$('qr').src = API + '/api/qr/shop1';
-if (pin) refresh();
-setInterval(() => { if (pin && !$('app').hidden) refresh(); }, 4000);
+if (token) refresh();
+setInterval(() => { if (token && !$('app').hidden) refresh(); }, 4000);
 </script>
 </body>
 </html>
